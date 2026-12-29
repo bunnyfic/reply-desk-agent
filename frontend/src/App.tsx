@@ -9,6 +9,7 @@ import {
 
 type Workspace = "reply" | "profile";
 type Theme = "light" | "dark";
+type MobileDrawer = "chats" | "gmail" | null;
 
 type UserInfo = {
   name: string;
@@ -66,6 +67,24 @@ type ChatRecord = {
   messages: ChatMessage[];
 };
 
+type GmailMessage = {
+  id: string;
+  thread_id: string;
+  subject: string;
+  from: string;
+  date: string;
+  snippet: string;
+  body: string;
+  label_ids: string[];
+  is_unread: boolean;
+};
+
+type GmailResponse = {
+  messages: GmailMessage[];
+  next_page_token: string;
+  result_size_estimate: number;
+};
+
 type ApiError = {
   detail?: string;
 };
@@ -102,6 +121,17 @@ function initials(name: string, email: string): string {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+function gmailDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
 }
 
 function imageDataUrl(encoded: string): string {
@@ -167,6 +197,14 @@ function App() {
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState("");
   const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const [gmailMessages, setGmailMessages] = useState<GmailMessage[]>([]);
+  const [gmailNextPageToken, setGmailNextPageToken] = useState("");
+  const [gmailLoading, setGmailLoading] = useState(false);
+  const [gmailConnected, setGmailConnected] = useState(true);
+  const [gmailError, setGmailError] = useState("");
+  const [mobileDrawer, setMobileDrawer] = useState<MobileDrawer>(null);
+  const [chatPanelOpen, setChatPanelOpen] = useState(true);
+  const [gmailPanelOpen, setGmailPanelOpen] = useState(true);
   const conversationFeed = useRef<HTMLDivElement>(null);
   const draftEditor = useRef<HTMLTextAreaElement>(null);
   const emailEditor = useRef<HTMLTextAreaElement>(null);
@@ -175,6 +213,10 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("reply-desk-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (session?.user.email) void loadGmail(true);
+  }, [session?.user.email]);
 
   useEffect(() => {
     let active = true;
@@ -259,6 +301,76 @@ function App() {
     };
   }, []);
 
+  async function loadGmail(reset: boolean) {
+    setGmailLoading(true);
+    setGmailError("");
+    try {
+      const pageToken = reset ? "" : gmailNextPageToken;
+      const query = pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : "";
+      const data = await api<GmailResponse>(
+        `/api/gmail/messages?max_results=20${query}`,
+      );
+      setGmailMessages((current) =>
+        reset ? data.messages : [...current, ...data.messages],
+      );
+      setGmailNextPageToken(data.next_page_token);
+      setGmailConnected(true);
+    } catch (requestError) {
+      const requestMessage =
+        requestError instanceof Error ? requestError.message : "";
+      if (requestMessage.includes("Gmail access is not connected")) {
+        setGmailConnected(false);
+      } else {
+        setGmailError(requestMessage || "Gmail could not be loaded.");
+      }
+    } finally {
+      setGmailLoading(false);
+    }
+  }
+
+  function useGmailMessage(item: GmailMessage) {
+    setEmail(item.body || item.snippet);
+    setConversationEmail("");
+    setDraft("");
+    setError("");
+    setMessage("Gmail message loaded into the reply composer.");
+    setWorkspace("reply");
+    setMobileDrawer(null);
+    window.setTimeout(() => emailEditor.current?.focus(), 0);
+  }
+
+  function toggleChatsPanel() {
+    if (window.matchMedia("(max-width: 860px)").matches) {
+      setMobileDrawer("chats");
+    } else {
+      setChatPanelOpen((open) => !open);
+    }
+  }
+
+  function toggleGmailPanel() {
+    if (window.matchMedia("(max-width: 860px)").matches) {
+      setMobileDrawer("gmail");
+    } else {
+      setGmailPanelOpen((open) => !open);
+    }
+  }
+
+  async function copyGmailMessage(item: GmailMessage) {
+    const text = [
+      `Subject: ${item.subject}`,
+      `From: ${item.from}`,
+      `Date: ${item.date}`,
+      "",
+      item.body || item.snippet,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setMessage("Gmail message copied to clipboard.");
+    } catch {
+      setError("Could not copy the Gmail message.");
+    }
+  }
+
   const needsSetup = useMemo(
     () => Boolean(session && !session.profile.name.trim()),
     [session],
@@ -285,6 +397,7 @@ function App() {
   }
 
   function openChat(chat: ChatRecord) {
+    setMobileDrawer(null);
     setWorkspace("reply");
     setActiveChatId(chat.id);
     setEmail("");
@@ -292,7 +405,9 @@ function App() {
     setError("");
     setMessage("");
     setGuidanceOpen(false);
-    const userMessage = chat.messages.find((item) => item.role === "user");
+    const userMessage = [...chat.messages]
+      .reverse()
+      .find((item) => item.role === "user");
     const assistantMessage = [...chat.messages]
       .reverse()
       .find((item) => item.role === "assistant");
@@ -301,6 +416,7 @@ function App() {
   }
 
   function startNewChat() {
+    setMobileDrawer(null);
     setWorkspace("reply");
     setActiveChatId("");
     setEmail("");
@@ -508,12 +624,20 @@ function App() {
         (typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `chat-${Date.now()}`);
+      // Regenerating or editing replaces the last exchange; a new email is added below it.
+      const saved = chats.find((chat) => chat.id === activeChatId);
+      const replaceLast = !conversationEmail || receivedEmail === conversationEmail;
+      const history = replaceLast
+        ? saved?.messages.slice(0, -2) ?? []
+        : saved?.messages ?? [];
       const titleSource = receivedEmail.trim().replace(/\s+/g, " ");
+      const newTitle = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource;
       const record: ChatRecord = {
         id: chatId,
-        title: titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource,
+        title: history.length && saved ? saved.title : newTitle,
         updated_at: new Date().toISOString(),
         messages: [
+          ...history,
           { role: "user", content: receivedEmail },
           { role: "assistant", content: generatedDraft },
         ],
@@ -534,6 +658,13 @@ function App() {
       setBusy(false);
     }
   }
+
+  const activeMessages = chats.find((chat) => chat.id === activeChatId)?.messages ?? [];
+  // While a new email is being drafted, the latest saved exchange is still history.
+  const addingNew = busy && email.trim() !== "" && conversationEmail !== "" && email !== conversationEmail;
+  const earlierMessages = addingNew ? activeMessages : activeMessages.slice(0, -2);
+  const emptyChat = !threadEmail && !draft && !busy && earlierMessages.length === 0;
+  const showDraft = draft && !addingNew;
 
   if (loading) {
     return (
@@ -567,13 +698,33 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell drawer-${mobileDrawer ?? "closed"} ${
+        chatPanelOpen ? "chat-open" : "chat-closed"
+      } ${gmailPanelOpen ? "gmail-open" : "gmail-closed"}`}
+    >
       <header className="topbar">
         <a className="brand" href="/" aria-label="Reply Desk home">
           <span className="brand-icon" aria-hidden="true">✉</span>
           <span>Reply Desk</span>
         </a>
         <div className="topbar-actions">
+          <button
+            className="icon-button mobile-drawer-button"
+            type="button"
+            aria-label="Toggle chats sidebar"
+            onClick={toggleChatsPanel}
+          >
+            <span aria-hidden="true">☰</span>
+          </button>
+          <button
+            className="icon-button mobile-drawer-button"
+            type="button"
+            aria-label="Toggle Gmail received emails"
+            onClick={toggleGmailPanel}
+          >
+            <span aria-hidden="true">✉</span>
+          </button>
           <button
             className="icon-button theme-toggle"
             type="button"
@@ -612,6 +763,14 @@ function App() {
       <div className="workspace-layout">
         <aside className="sidebar">
           <button
+            className="drawer-close"
+            type="button"
+            aria-label="Close chats"
+            onClick={() => setMobileDrawer(null)}
+          >
+            ×
+          </button>
+          <button
             className="button button-primary new-reply"
             type="button"
             onClick={startNewChat}
@@ -639,7 +798,10 @@ function App() {
           <button
             className={`nav-item profile-nav ${workspace === "profile" ? "active" : ""}`}
             type="button"
-            onClick={() => setWorkspace("profile")}
+            onClick={() => {
+              setWorkspace("profile");
+              setMobileDrawer(null);
+            }}
           >
             <span className="nav-icon" aria-hidden="true">⚙</span>
             Profile & settings
@@ -650,45 +812,40 @@ function App() {
           </div>
         </aside>
 
+
         <main className="main-content">
           {error && <div className="notice notice-error" role="alert">{error}</div>}
           {message && <div className="notice notice-success" role="status">{message}</div>}
 
           {workspace === "reply" && (
-            <section className="panel chat-panel">
-              <div className="chat-heading">
-                <div>
-                  <p className="eyebrow">EMAIL ASSISTANT</p>
-                  <h1>Reply to an email</h1>
-                  <p>Paste the email below to draft a reply.</p>
-                </div>
-                <span className="chat-model-badge">
-                  <span className="status-dot" />
-                  Reply Desk
-                </span>
-              </div>
-
+            <section className={`chat-panel chatgpt ${emptyChat ? "is-empty" : ""}`}>
               <div
                 ref={conversationFeed}
                 className="conversation-feed"
                 aria-live="polite"
               >
-                {!threadEmail && !draft && (
+                {emptyChat && (
                   <div className="chat-empty-state">
-                    <span className="empty-chat-icon" aria-hidden="true">✉</span>
-                    <h2>What email would you like to reply to?</h2>
-                    <p>
-                      Paste it below. Reply Desk will draft a thoughtful reply
-                      that you can review and edit.
-                    </p>
+                    <h1>What email can I help you reply to?</h1>
                   </div>
                 )}
 
+                {earlierMessages.map((item, index) => (
+                  <article
+                    key={index}
+                    className={`message-row ${item.role === "user" ? "user-message" : "assistant-message"}`}
+                  >
+                    <div className="message-body">
+                      <div className="message-bubble">
+                        <p className="message-text">{item.content}</p>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+
                 {threadEmail && (
                   <article className="message-row user-message">
-                    <div className="message-avatar email-avatar" aria-hidden="true">✉</div>
                     <div className="message-body">
-                      <div className="message-meta">Email you received</div>
                       <div className="message-bubble incoming-bubble">
                         <p className="message-text">{threadEmail}</p>
                         {!busy && conversationEmail && (
@@ -711,11 +868,9 @@ function App() {
                   </article>
                 )}
 
-                {draft && (
+                {showDraft && (
                   <article className="message-row assistant-message">
-                    <div className="message-avatar assistant-avatar" aria-hidden="true">✦</div>
                     <div className="message-body">
-                      <div className="message-meta">Reply Desk <span>Draft</span></div>
                       <div className="message-bubble assistant-bubble">
                         <textarea
                           ref={draftEditor}
@@ -730,8 +885,8 @@ function App() {
                                 ? {
                                     ...chat,
                                     updated_at: new Date().toISOString(),
-                                    messages: chat.messages.map((message) =>
-                                      message.role === "assistant"
+                                    messages: chat.messages.map((message, index) =>
+                                      index === chat.messages.length - 1
                                         ? { ...message, content: draft }
                                         : message,
                                     ),
@@ -740,7 +895,7 @@ function App() {
                             );
                             await persistChats(nextChats);
                           }}
-                          rows={8}
+                          rows={1}
                         />
                         {session.signature_image && (
                           <img
@@ -795,7 +950,7 @@ function App() {
                   id="received-email"
                   ref={emailEditor}
                   className="text-area composer-email"
-                  placeholder="Paste the email you received..."
+                  placeholder="Paste the email you received"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   onKeyDown={(event) => {
@@ -1001,6 +1156,120 @@ function App() {
             </section>
           )}
         </main>
+
+        <aside className="gmail-panel" aria-label="Gmail received emails">
+          <button
+            className="drawer-close gmail-drawer-close"
+            type="button"
+            aria-label="Close Gmail received emails"
+            onClick={() => setMobileDrawer(null)}
+          >
+            ×
+          </button>
+          <div className="gmail-panel-header">
+            <div>
+              <p className="eyebrow">YOUR GMAIL</p>
+              <h2>Received emails</h2>
+              <p>Choose an email to copy it or use it in the reply composer.</p>
+            </div>
+            {gmailConnected && (
+              <button
+                className="gmail-refresh"
+                type="button"
+                disabled={gmailLoading}
+                onClick={() => void loadGmail(true)}
+              >
+                {gmailLoading ? "…" : "↻"}
+                <span className="sr-only">Refresh Gmail</span>
+              </button>
+            )}
+          </div>
+          {!gmailConnected ? (
+            <div className="gmail-connect">
+              <span className="gmail-connect-icon" aria-hidden="true">✉</span>
+              <h3>Connect your Gmail</h3>
+              <p>Read received emails here with Gmail read-only access.</p>
+              <a className="button button-primary" href="/auth/login">
+                Connect Gmail
+              </a>
+            </div>
+          ) : (
+            <>
+              <div className="gmail-list">
+                {gmailMessages.map((item) => (
+                  <article
+                    key={item.id}
+                    className={`gmail-message ${item.is_unread ? "unread" : ""}`}
+                  >
+                    <button
+                      className="gmail-message-main"
+                      type="button"
+                      onClick={() => useGmailMessage(item)}
+                    >
+                      <span className="gmail-message-topline">
+                        <strong>{item.from || "Unknown sender"}</strong>
+                        <small>{gmailDate(item.date)}</small>
+                      </span>
+                      <span className="gmail-message-subject">{item.subject}</span>
+                      <span className="gmail-message-preview">
+                        {item.snippet || item.body.slice(0, 150)}
+                      </span>
+                    </button>
+                    <div className="gmail-message-actions">
+                      <button
+                        className="gmail-use"
+                        type="button"
+                        onClick={() => useGmailMessage(item)}
+                      >
+                        Use email
+                      </button>
+                      <button
+                        className="gmail-copy"
+                        type="button"
+                        aria-label={`Copy ${item.subject}`}
+                        onClick={() => void copyGmailMessage(item)}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </article>
+                ))}
+                {!gmailLoading && gmailMessages.length === 0 && (
+                  <div className="gmail-empty">
+                    <span aria-hidden="true">✉</span>
+                    <h3>No received emails found</h3>
+                    <p>Your Gmail received messages will appear here.</p>
+                  </div>
+                )}
+              </div>
+              {gmailNextPageToken && (
+                <button
+                  className="gmail-load-more"
+                  type="button"
+                  disabled={gmailLoading}
+                  onClick={() => void loadGmail(false)}
+                >
+                  {gmailLoading ? "Loading…" : "Load more emails"}
+                </button>
+              )}
+              {gmailLoading && gmailMessages.length === 0 && (
+                <div className="gmail-empty">
+                  <div className="loader" />
+                  <p>Loading your Gmail…</p>
+                </div>
+              )}
+              {gmailError && <p className="gmail-error">{gmailError}</p>}
+            </>
+          )}
+        </aside>
+        {mobileDrawer && (
+          <button
+            className="mobile-drawer-overlay"
+            type="button"
+            aria-label="Close sidebar"
+            onClick={() => setMobileDrawer(null)}
+          />
+        )}
       </div>
     </div>
   );

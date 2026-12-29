@@ -15,6 +15,7 @@ except ImportError:
 
 SERVICE_NAME = "Reply Desk"
 LEGACY_ACCOUNT_NAME = "Groq API key"
+GMAIL_REFRESH_ACCOUNT_PREFIX = "Gmail refresh token "
 
 
 def _account_name(user_id: str) -> str:
@@ -22,6 +23,13 @@ def _account_name(user_id: str) -> str:
         raise ValueError("A signed-in user is required to identify the API key.")
     digest = sha256(user_id.encode("utf-8")).hexdigest()
     return f"Groq API key {digest}"
+
+
+def _gmail_account_name(user_id: str) -> str:
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("A signed-in user is required to identify the Gmail token.")
+    digest = sha256(user_id.encode("utf-8")).hexdigest()
+    return f"{GMAIL_REFRESH_ACCOUNT_PREFIX}{digest}"
 
 
 class CredentialStoreError(RuntimeError):
@@ -91,6 +99,45 @@ def clear_groq_api_key(user_id: str) -> None:
     except (KeyringError, OSError, WindowsCredentialError) as error:
         raise CredentialStoreError(
             "Could not clear the API key from Windows Credential Manager."
+        ) from error
+
+
+def load_gmail_refresh_token(user_id: str) -> str | None:
+    backend = _windows_credential_manager()
+    try:
+        return backend.get_password(SERVICE_NAME, _gmail_account_name(user_id))
+    except (KeyringError, OSError, WindowsCredentialError) as error:
+        raise CredentialStoreError(
+            "Could not read the saved Gmail token from Windows Credential Manager."
+        ) from error
+
+
+def save_gmail_refresh_token(user_id: str, refresh_token: str) -> None:
+    cleaned_token = refresh_token.strip()
+    if not cleaned_token:
+        raise ValueError("A Gmail refresh token is required.")
+    backend = _windows_credential_manager()
+    try:
+        backend.set_password(
+            SERVICE_NAME,
+            _gmail_account_name(user_id),
+            cleaned_token,
+        )
+    except (KeyringError, OSError, WindowsCredentialError) as error:
+        raise CredentialStoreError(
+            "Could not save the Gmail token in Windows Credential Manager."
+        ) from error
+
+
+def clear_gmail_refresh_token(user_id: str) -> None:
+    backend = _windows_credential_manager()
+    try:
+        backend.delete_password(SERVICE_NAME, _gmail_account_name(user_id))
+    except PasswordDeleteError:
+        return
+    except (KeyringError, OSError, WindowsCredentialError) as error:
+        raise CredentialStoreError(
+            "Could not clear the Gmail token from Windows Credential Manager."
         ) from error
 
 
