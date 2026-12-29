@@ -292,7 +292,9 @@ function App() {
     setError("");
     setMessage("");
     setGuidanceOpen(false);
-    const userMessage = chat.messages.find((item) => item.role === "user");
+    const userMessage = [...chat.messages]
+      .reverse()
+      .find((item) => item.role === "user");
     const assistantMessage = [...chat.messages]
       .reverse()
       .find((item) => item.role === "assistant");
@@ -508,12 +510,20 @@ function App() {
         (typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `chat-${Date.now()}`);
+      // Regenerating or editing replaces the last exchange; a new email is added below it.
+      const saved = chats.find((chat) => chat.id === activeChatId);
+      const replaceLast = !conversationEmail || receivedEmail === conversationEmail;
+      const history = replaceLast
+        ? saved?.messages.slice(0, -2) ?? []
+        : saved?.messages ?? [];
       const titleSource = receivedEmail.trim().replace(/\s+/g, " ");
+      const newTitle = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource;
       const record: ChatRecord = {
         id: chatId,
-        title: titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource,
+        title: history.length && saved ? saved.title : newTitle,
         updated_at: new Date().toISOString(),
         messages: [
+          ...history,
           { role: "user", content: receivedEmail },
           { role: "assistant", content: generatedDraft },
         ],
@@ -534,6 +544,13 @@ function App() {
       setBusy(false);
     }
   }
+
+  const activeMessages = chats.find((chat) => chat.id === activeChatId)?.messages ?? [];
+  // While a new email is being drafted, the latest saved exchange is still history.
+  const addingNew = busy && email.trim() !== "" && conversationEmail !== "" && email !== conversationEmail;
+  const earlierMessages = addingNew ? activeMessages : activeMessages.slice(0, -2);
+  const emptyChat = !threadEmail && !draft && !busy && earlierMessages.length === 0;
+  const showDraft = draft && !addingNew;
 
   if (loading) {
     return (
@@ -655,40 +672,34 @@ function App() {
           {message && <div className="notice notice-success" role="status">{message}</div>}
 
           {workspace === "reply" && (
-            <section className="panel chat-panel">
-              <div className="chat-heading">
-                <div>
-                  <p className="eyebrow">EMAIL ASSISTANT</p>
-                  <h1>Reply to an email</h1>
-                  <p>Paste the email below to draft a reply.</p>
-                </div>
-                <span className="chat-model-badge">
-                  <span className="status-dot" />
-                  Reply Desk
-                </span>
-              </div>
-
+            <section className={`chat-panel chatgpt ${emptyChat ? "is-empty" : ""}`}>
               <div
                 ref={conversationFeed}
                 className="conversation-feed"
                 aria-live="polite"
               >
-                {!threadEmail && !draft && (
+                {emptyChat && (
                   <div className="chat-empty-state">
-                    <span className="empty-chat-icon" aria-hidden="true">✉</span>
-                    <h2>What email would you like to reply to?</h2>
-                    <p>
-                      Paste it below. Reply Desk will draft a thoughtful reply
-                      that you can review and edit.
-                    </p>
+                    <h1>What email can I help you reply to?</h1>
                   </div>
                 )}
 
+                {earlierMessages.map((item, index) => (
+                  <article
+                    key={index}
+                    className={`message-row ${item.role === "user" ? "user-message" : "assistant-message"}`}
+                  >
+                    <div className="message-body">
+                      <div className="message-bubble">
+                        <p className="message-text">{item.content}</p>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+
                 {threadEmail && (
                   <article className="message-row user-message">
-                    <div className="message-avatar email-avatar" aria-hidden="true">✉</div>
                     <div className="message-body">
-                      <div className="message-meta">Email you received</div>
                       <div className="message-bubble incoming-bubble">
                         <p className="message-text">{threadEmail}</p>
                         {!busy && conversationEmail && (
@@ -711,11 +722,9 @@ function App() {
                   </article>
                 )}
 
-                {draft && (
+                {showDraft && (
                   <article className="message-row assistant-message">
-                    <div className="message-avatar assistant-avatar" aria-hidden="true">✦</div>
                     <div className="message-body">
-                      <div className="message-meta">Reply Desk <span>Draft</span></div>
                       <div className="message-bubble assistant-bubble">
                         <textarea
                           ref={draftEditor}
@@ -730,8 +739,8 @@ function App() {
                                 ? {
                                     ...chat,
                                     updated_at: new Date().toISOString(),
-                                    messages: chat.messages.map((message) =>
-                                      message.role === "assistant"
+                                    messages: chat.messages.map((message, index) =>
+                                      index === chat.messages.length - 1
                                         ? { ...message, content: draft }
                                         : message,
                                     ),
@@ -740,7 +749,7 @@ function App() {
                             );
                             await persistChats(nextChats);
                           }}
-                          rows={8}
+                          rows={1}
                         />
                         {session.signature_image && (
                           <img
@@ -795,7 +804,7 @@ function App() {
                   id="received-email"
                   ref={emailEditor}
                   className="text-area composer-email"
-                  placeholder="Paste the email you received..."
+                  placeholder="Paste the email you received"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   onKeyDown={(event) => {
