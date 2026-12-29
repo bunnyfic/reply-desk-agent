@@ -197,6 +197,8 @@ class DraftRequest(ModelRequest):
     email: str = Field(min_length=1, max_length=30000)
     notes: str = Field(default="", max_length=5000)
     model: str = Field(min_length=1, max_length=200)
+    profile: ProfileFields | None = None
+    settings: StyleFields | None = None
 
 
 class ApiKeyDeleteResponse(BaseModel):
@@ -462,6 +464,13 @@ def list_models(payload: ModelRequest, request: Request) -> list[str]:
 def create_draft(payload: DraftRequest, request: Request) -> dict[str, str | None]:
     user = current_user(request)
     data = read_user_data(user)
+    if payload.profile is not None and payload.settings is not None:
+        data = {
+            "profile": payload.profile.model_dump(),
+            "settings": payload.settings.model_dump(),
+            "signature_image": "",
+            "chats": [],
+        }
     key = resolve_groq_key(user, payload.api_key)
     try:
         client = llm_client.create_groq_client(key)

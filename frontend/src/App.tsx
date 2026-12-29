@@ -47,6 +47,13 @@ type MeResponse = {
   api_key: KeyStatus;
 };
 
+type BrowserData = {
+  profile: Profile;
+  settings: StyleSettings;
+  signature_image: string;
+  chats: ChatRecord[];
+};
+
 type ChatMessage = {
   role: "user" | "assistant";
   content: string;
@@ -102,6 +109,42 @@ function imageDataUrl(encoded: string): string {
   return `data:${contentType};base64,${encoded}`;
 }
 
+function browserStore(): Promise<IDBObjectStore> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("reply-desk-browser", 1);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains("accounts")) {
+        database.createObjectStore("accounts");
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not open browser storage."));
+    request.onblocked = () => reject(new Error("Browser storage is blocked."));
+    request.onsuccess = () => {
+      const transaction = request.result.transaction("accounts", "readwrite");
+      resolve(transaction.objectStore("accounts"));
+    };
+  });
+}
+
+async function loadBrowserData(userId: string): Promise<BrowserData | null> {
+  const store = await browserStore();
+  return new Promise((resolve, reject) => {
+    const request = store.get(userId);
+    request.onerror = () => reject(request.error ?? new Error("Could not read browser data."));
+    request.onsuccess = () => resolve((request.result as BrowserData | undefined) ?? null);
+  });
+}
+
+async function saveBrowserData(userId: string, data: BrowserData): Promise<void> {
+  const store = await browserStore();
+  return new Promise((resolve, reject) => {
+    const request = store.put(data, userId);
+    request.onerror = () => reject(request.error ?? new Error("Could not save browser data."));
+    request.onsuccess = () => resolve();
+  });
+}
+
 function App() {
   const [session, setSession] = useState<MeResponse | null>(null);
   const [authConfigured, setAuthConfigured] = useState(false);
@@ -147,8 +190,31 @@ function App() {
 
         const result = await api<MeResponse>("/api/me");
         if (!active) return;
-        setSession(result);
-        const savedChats = Array.isArray(result.chats) ? result.chats : [];
+        let browserData: BrowserData | null = null;
+        try {
+          browserData = await loadBrowserData(result.user.email || result.user.name);
+        } catch (storageError) {
+          if (active) {
+            setError(
+              storageError instanceof Error
+                ? storageError.message
+                : "Could not read browser storage.",
+            );
+          }
+        }
+        const mergedResult = browserData
+          ? {
+              ...result,
+              profile: browserData.profile,
+              settings: browserData.settings,
+              signature_image: browserData.signature_image,
+              chats: browserData.chats,
+            }
+          : result;
+        setSession(mergedResult);
+        const savedChats = Array.isArray(mergedResult.chats)
+          ? mergedResult.chats
+          : [];
         setChats(savedChats);
         if (savedChats.length) setActiveChatId(savedChats[0].id);
         if (result.api_key.personal_saved || result.api_key.server_configured) {
@@ -201,10 +267,13 @@ function App() {
 
   async function persistChats(nextChats: ChatRecord[]) {
     setChats(nextChats);
+    if (!session) return;
     try {
-      await api("/api/chats", {
-        method: "PUT",
-        body: JSON.stringify({ chats: nextChats }),
+      await saveBrowserData(session.user.email || session.user.name, {
+        profile: session.profile,
+        settings: session.settings,
+        signature_image: session.signature_image,
+        chats: nextChats,
       });
     } catch (saveError) {
       setError(
@@ -294,9 +363,12 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      await api("/api/profile", {
-        method: "PUT",
-        body: JSON.stringify({ profile, signature_image: signatureImage }),
+      if (!session) throw new Error("Sign in before saving your profile.");
+      await saveBrowserData(session.user.email || session.user.name, {
+        profile,
+        settings: session.settings,
+        signature_image: signatureImage,
+        chats,
       });
       setSession((current) =>
         current ? { ...current, profile, signature_image: signatureImage } : current,
@@ -317,9 +389,11 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      await api("/api/style", {
-        method: "PUT",
-        body: JSON.stringify({ settings: session.settings }),
+      await saveBrowserData(session.user.email || session.user.name, {
+        profile: session.profile,
+        settings: session.settings,
+        signature_image: session.signature_image,
+        chats,
       });
       setMessage("Writing style saved.");
     } catch (saveError) {
@@ -417,6 +491,8 @@ function App() {
           notes,
           model: model || "openai/gpt-oss-120b",
           api_key: personalKey || null,
+          profile: session?.profile,
+          settings: session?.settings,
         }),
       });
       const generatedDraft = result.draft ?? "";

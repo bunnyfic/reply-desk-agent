@@ -6,5 +6,4 @@ python-dotenv
 openai
 pytest
 keyring
-psycopg2-binary
 uvicorn[standard]
