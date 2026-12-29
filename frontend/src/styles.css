@@ -1389,3 +1389,23 @@ summary:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* Chat-style reply screen */
+.chat-panel.chatgpt { display: flex; flex-direction: column; height: calc(100dvh - 120px); min-height: 440px; width: 100%; }
+.chatgpt .conversation-feed { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 8px max(8px, calc((100% - 760px) / 2)) 24px; border: 0; background: none; }
+.chatgpt .message-row { display: flex; flex-shrink: 0; width: 100%; max-width: none; margin: 0; }
+.chatgpt .user-message { justify-content: flex-end; }
+.chatgpt .message-body { min-width: 0; max-width: 100%; }
+.chatgpt .user-message .message-body { max-width: 75%; }
+.chatgpt .assistant-message .message-body { flex: 1; }
+.chatgpt .message-bubble { width: 100%; max-width: none; background: none; border: 0; box-shadow: none; padding: 0; }
+.chatgpt .user-message .message-bubble { background: var(--surface-quiet); border-radius: 22px; padding: 12px 18px; }
+.chatgpt .chat-draft-input { width: 100%; background: none; border: 0; padding: 0; resize: none; overflow: hidden; font-size: 16px; line-height: 1.65; }
+.chatgpt .chat-composer { width: min(760px, 100%); margin: 0 auto; background: var(--surface); border: 1px solid var(--border); border-radius: 28px; padding: 10px 14px; box-shadow: var(--shadow); }
+.chatgpt .composer-email { border: 0; background: none; box-shadow: none; min-height: 0; }
+.chatgpt .chat-composer:focus-within { border-color: var(--accent); }
+.chatgpt.is-empty { justify-content: center; }
+.chatgpt.is-empty .conversation-feed { flex: 0 0 auto; }
+.chatgpt .chat-empty-state { margin: 0 auto; text-align: center; min-height: 0; }
+.chatgpt .chat-empty-state h1 { font-size: clamp(22px, 3vw, 30px); font-weight: 500; }
+@media (max-width: 860px) { .chat-panel.chatgpt { height: calc(100dvh - 180px); } .chatgpt .user-message .message-body { max-width: 90%; } }
